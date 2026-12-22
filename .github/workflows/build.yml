@@ -41,6 +41,7 @@ jobs:
 
       - name: Build
         run: |
+          mkdir -p out
           python3 -I repo/tools/build.py \
             --off "src/$(basename "$(jq -r .off repo/sources.json)")" \
             --branded "src/$(basename "$(jq -r .branded repo/sources.json)")" \
