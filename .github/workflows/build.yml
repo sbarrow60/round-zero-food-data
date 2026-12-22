@@ -1,0 +1,67 @@
+name: Build the food database
+
+# Monthly: download the public sources, build foods.db, check it, and publish it as the latest release.
+# The Round Zero app reads releases/latest/download/manifest.json.
+on:
+  schedule:
+    - cron: '17 7 3 * *' # 07:17 UTC on the 3rd of each month
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-food-database
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+    steps:
+      # No third-party actions: plain git, curl, jq, Python 3 and gh, all on the runner image.
+      - name: Get the build tools
+        run: git clone --depth 1 "https://github.com/$REPO" repo
+
+      - name: Test the build tools
+        run: python3 -I repo/tools/test_build.py
+
+      - name: Download the sources
+        run: |
+          mkdir -p src
+          for key in off branded sr fndds; do
+            url=$(jq -r ".$key" repo/sources.json)
+            case "$url" in https://*) ;; *) echo "Bad address for $key: $url"; exit 1 ;; esac
+            curl --fail --location --retry 3 --retry-delay 60 --silent --show-error -o "src/$(basename "$url")" "$url"
+          done
+          ls -l src
+
+      - name: Build
+        run: |
+          python3 -I repo/tools/build.py \
+            --off "src/$(basename "$(jq -r .off repo/sources.json)")" \
+            --branded "src/$(basename "$(jq -r .branded repo/sources.json)")" \
+            --sr "src/$(basename "$(jq -r .sr repo/sources.json)")" \
+            --fndds "src/$(basename "$(jq -r .fndds repo/sources.json)")" \
+            --out out/foods.db
+
+      - name: Pack and check
+        run: |
+          tag="db-$(date -u +%Y-%m-%d-%H%M)"
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+          python3 -I repo/tools/publish.py out/foods.db --url "https://github.com/$REPO/releases/download/$tag/foods.db.gz" --out dist
+          if gh release download --repo "$REPO" --pattern manifest.json --dir previous 2>/dev/null; then
+            python3 -I repo/tools/check_release.py dist/manifest.json previous/manifest.json
+          else
+            python3 -I repo/tools/check_release.py dist/manifest.json
+          fi
+
+      - name: Publish
+        run: |
+          rows=$(jq -r .rows dist/manifest.json)
+          built=$(jq -r .built dist/manifest.json)
+          printf '%s foods, built %s from Open Food Facts (US) and USDA FoodData Central.\n\nContains data from Open Food Facts, available under the Open Database License. USDA FoodData Central data is in the public domain.\n' "$rows" "$built" > notes.md
+          gh release create "$TAG" dist/foods.db.gz dist/manifest.json --repo "$REPO" --title "Food database $built" --notes-file notes.md --latest

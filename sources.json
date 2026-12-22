@@ -1,0 +1,7 @@
+{
+  "_note": "Where the monthly build downloads its sources. Open Food Facts publishes a fresh export every night at the same address. USDA posts new FoodData Central files about every six months under new names: when it does, change the branded or fndds address here (https://fdc.nal.usda.gov/download-datasets).",
+  "off": "https://static.openfoodfacts.org/data/en.openfoodfacts.org.products.csv.gz",
+  "branded": "https://fdc.nal.usda.gov/fdc-datasets/FoodData_Central_branded_food_csv_2026-10-29.zip",
+  "sr": "https://fdc.nal.usda.gov/fdc-datasets/FoodData_Central_sr_legacy_food_csv_2018-04.zip",
+  "fndds": "https://fdc.nal.usda.gov/fdc-datasets/FoodData_Central_survey_food_csv_2024-10-31.zip"
+}
