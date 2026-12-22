@@ -49,7 +49,9 @@ Actions tab:
 3. Build `foods.db` (`tools/build.py`) and pack it with its manifest (`tools/publish.py`).
 4. Refuse to publish a database with under 500,000 foods, or more than 10% fewer than the last release
    (`tools/check_release.py`).
-5. Publish both files as the latest release.
+5. Publish both files as the latest release, and record the manifest in `latest.json` with a commit. GitHub
+   turns off scheduled workflows in a public repository after 60 days without activity; the monthly commit
+   keeps the schedule on.
 
 If a month's build fails, nothing is published and the app keeps using the last release.
 
