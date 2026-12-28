@@ -7,13 +7,24 @@ Sources (see README.md for where to download each):
   --fndds   USDA FoodData Central, Survey (FNDDS) CSV zip (public domain)
 
 What goes in:
-  1. Open Food Facts products sold in the United States with calories, protein, carbs and fat per 100 g.
-  2. USDA branded foods whose barcode Open Food Facts doesn't have (latest record per barcode).
+  1. USDA branded foods (latest record per barcode): the manufacturer's label data.
+  2. Open Food Facts products sold in the United States with calories, protein, carbs and fat per 100 g. Where
+     both sources have a barcode, the USDA record wins, unless its numbers don't add up and Open Food Facts'
+     do. Open Food Facts is added by volunteers and isn't formally verified; USDA's branded records come
+     from the label (Dec 2026: the build used to keep Open Food Facts first, and Stephen saw too many bad
+     entries).
   3. USDA generic foods (SR Legacy and FNDDS) with their household portions.
 Rows with impossible values (over 900 kcal or over 100 g of a macro per 100 g, or negatives) are left out,
 and so are products whose code is longer than 18 digits (GS1 DataBar strings and similar, about 3% of US
 products in the Dec 2026 export; they aren't scannable UPC or EAN codes and many have no name).
 Duplicates by name are collapsed on the phone, not here, so every barcode stays findable.
+
+Rows that are kept but doubtful carry flags and rank lower (boost minus 3), so a scan still finds the product
+and you can fix it on the phone:
+  1  its calories and its protein, carbs and fat don't agree (the app's check: more than 25 kcal and 25% apart,
+     at 4, 4 and 9 kcal per gram)
+  2  three or more records of the same product (brand and name), and this one's calories are more than 15%
+     from their median
 
 Output schema (schema 1), stored compactly to keep the phone's copy small:
   meta(key, value)             build date, source files, row counts, attribution
@@ -26,7 +37,8 @@ Output schema (schema 1), stored compactly to keep the phone's copy small:
       kcal      per 100 g, whole number
       protein, carbs, fat, fiber   tenths of a gram per 100 g
       servings  JSON list of {"label", "grams"}, label servings first
-      boost     tenths; search ranking help: generic foods and often-scanned products rank higher
+      boost     tenths; search ranking help: generic foods and often-scanned products rank higher, flagged ones lower
+      flags     see above (added Dec 2026 within schema 1: apps that don't read it are unaffected)
   fts                          FTS5 index on name and brand (Porter stemming, accents ignored)
 
 usage: python3 -I build.py --off products.csv.gz --branded branded.zip --sr sr.zip --fndds fndds.zip --out foods.db
@@ -70,6 +82,26 @@ def plausible(kcal, p, c, f):
     if kcal < 0 or kcal > 900:
         return False
     return all(0 <= v <= 100 for v in (p, c, f))
+
+
+FLAG_MISMATCH = 1
+FLAG_OUTLIER = 2
+FLAG_PENALTY = 3.0
+
+
+def consistent(n):
+    """The app's calorie check (checkCalories in src/engine/foods.ts): calories within 25 kcal or 25% of what
+    protein, carbs and fat give at 4, 4 and 9 kcal per gram."""
+    from_macros = round(4 * n['protein'] + 4 * n['carbs'] + 9 * n['fat'])
+    gap = abs(n['kcal'] - from_macros)
+    return not (gap > 25 and gap > 0.25 * max(n['kcal'], from_macros))
+
+
+def norm_key(brand, name):
+    """Same product, as the app groups it (sameFoodKey in src/engine/foods.ts)."""
+    def norm(x):
+        return re.sub(r'[^a-z0-9]+', ' ', x.lower().replace('&', ' and ')).strip()
+    return f'{norm(brand)}|{norm(name)}'
 
 
 def clean_text(s, limit):
@@ -123,7 +155,8 @@ class Writer:
               fat INTEGER NOT NULL,
               fiber INTEGER,
               servings TEXT NOT NULL,
-              boost INTEGER NOT NULL
+              boost INTEGER NOT NULL,
+              flags INTEGER NOT NULL DEFAULT 0
             );
             '''
         )
@@ -133,21 +166,27 @@ class Writer:
     SRC = {'off': 0, 'usda': 1, 'usda-generic': 2}
 
     def add(self, src, ref, name, brand, n, servings, boost):
-        self.batch.append((self.SRC[src], int(ref), name, brand, int(round(n['kcal'])), tenths(n['protein']), tenths(n['carbs']), tenths(n['fat']), tenths(n.get('fiber')), json.dumps(servings, separators=(',', ':')), int(round(boost * 10))))
+        flags = 0 if consistent(n) else FLAG_MISMATCH
+        if flags:
+            boost -= FLAG_PENALTY
+            self.counts['flagged_mismatch'] = self.counts.get('flagged_mismatch', 0) + 1
+        self.batch.append((self.SRC[src], int(ref), name, brand, int(round(n['kcal'])), tenths(n['protein']), tenths(n['carbs']), tenths(n['fat']), tenths(n.get('fiber')), json.dumps(servings, separators=(',', ':')), int(round(boost * 10)), flags))
         self.counts[src] = self.counts.get(src, 0) + 1
         if len(self.batch) >= 20000:
             self.flush()
 
     def flush(self):
-        self.db.executemany('INSERT INTO food (src, ref, name, brand, kcal, protein, carbs, fat, fiber, servings, boost) VALUES (?,?,?,?,?,?,?,?,?,?,?)', self.batch)
+        self.db.executemany('INSERT INTO food (src, ref, name, brand, kcal, protein, carbs, fat, fiber, servings, boost, flags) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)', self.batch)
         self.db.commit()
         self.batch = []
 
 
-def add_off(w, path):
-    """Open Food Facts products sold in the US. Returns the set of barcodes taken."""
+def add_off(w, path, usda):
+    """Open Food Facts products sold in the US, except where USDA's label record for the barcode is the better one.
+    Returns the set of barcodes Open Food Facts kept."""
     codes = set()
     skipped = 0
+    replaced = 0
     with gzip.open(path, 'rt', encoding='utf-8', errors='replace', newline='') as fh:
         for r in csv.DictReader(fh, delimiter='\t', quoting=csv.QUOTE_NONE):
             if 'en:united-states' not in (r.get('countries_tags') or ''):
@@ -164,12 +203,17 @@ def add_off(w, path):
             if not plausible(n['kcal'], n['protein'], n['carbs'], n['fat']):
                 skipped += 1
                 continue
+            label = usda.get(code)
+            if label is not None and (consistent(label['n']) or not consistent(n)):
+                replaced += 1
+                continue
             brand = clean_text((r.get('brands') or '').split(',')[0], 60)
             scans = num(r.get('unique_scans_n')) or 0
             codes.add(code)
             w.add('off', code, name, brand, n, serving_from_text(r.get('serving_size'), r.get('serving_quantity')), min(math.log1p(scans), 6) / 2)
     w.flush()
     w.counts['off_skipped'] = skipped
+    w.counts['off_replaced_by_usda'] = replaced
     return codes
 
 
@@ -179,12 +223,14 @@ def zip_rows(z, name):
         yield from csv.DictReader(io.TextIOWrapper(fh, 'utf-8', newline=''))
 
 
-def add_usda_branded(w, path, taken):
+def load_usda_branded(path):
+    """USDA branded foods, latest record per barcode: barcode -> {name, brand, n, servings}. Records with
+    impossible values or no name are counted and left out."""
     z = zipfile.ZipFile(path)
     latest = {}
     for r in zip_rows(z, 'branded_food.csv'):
         code = norm_code(r['gtin_upc'])
-        if not code or code in taken:
+        if not code:
             continue
         if code not in latest or r['modified_date'] > latest[code]['modified_date']:
             latest[code] = r
@@ -195,6 +241,7 @@ def add_usda_branded(w, path, taken):
         if r['fdc_id'] in keep and r['nutrient_id'] in NID:
             nut.setdefault(r['fdc_id'], {})[NID[r['nutrient_id']]] = num(r['amount'])
     skipped = 0
+    out = {}
     for fid, (code, r) in keep.items():
         n = nut.get(fid, {})
         if not plausible(n.get('kcal'), n.get('protein'), n.get('carbs'), n.get('fat')) or not names.get(fid):
@@ -207,9 +254,43 @@ def add_usda_branded(w, path, taken):
             label = f'{fmt_amount(grams)} {"ml" if unit in ("ml", "mlt") else "g"}' if grams else ''
         servings = [{'label': label, 'grams': round(grams, 1)}] if label and grams and 0 < grams <= 2000 else []
         brand = clean_text(r['brand_name'] or r['brand_owner'], 60)
-        w.add('usda', code, clean_text(names[fid], 120), brand, n, servings, 0)
+        out[code] = {'name': clean_text(names[fid], 120), 'brand': brand, 'n': n, 'servings': servings}
+    return out, skipped
+
+
+def add_usda_branded(w, usda, skipped, off_kept):
+    """USDA branded records, except barcodes where Open Food Facts' record was kept instead."""
+    for code, f in usda.items():
+        if code not in off_kept:
+            w.add('usda', code, f['name'], f['brand'], f['n'], f['servings'], 0)
     w.flush()
     w.counts['usda_skipped'] = skipped
+
+
+def flag_outliers(db):
+    """Flags (and ranks lower) a record whose calories are more than 15% from the median of three or more
+    records of the same product. With only two, there is no telling which one is wrong."""
+    groups = {}
+    for fid, name, brand, kcal in db.execute('SELECT id, name, brand, kcal FROM food WHERE src < 2'):
+        groups.setdefault(norm_key(brand, name), []).append((fid, kcal))
+    ids = []
+    for rows in groups.values():
+        if len(rows) < 3:
+            continue
+        ks = sorted(k for _, k in rows)
+        mid = len(ks) // 2
+        median = ks[mid] if len(ks) % 2 else (ks[mid - 1] + ks[mid]) / 2
+        if median > 0:
+            ids.extend(fid for fid, k in rows if abs(k - median) > 0.15 * median)
+    penalty = int(round(FLAG_PENALTY * 10))
+    for i in range(0, len(ids), 500):
+        chunk = ids[i:i + 500]
+        marks = ','.join('?' * len(chunk))
+        # Ranked lower once, even if already flagged for calories.
+        db.execute(f'UPDATE food SET boost = boost - {penalty} WHERE flags = 0 AND id IN ({marks})', chunk)
+        db.execute(f'UPDATE food SET flags = flags | {FLAG_OUTLIER} WHERE id IN ({marks})', chunk)
+    db.commit()
+    return len(ids)
 
 
 def add_usda_generic(w, path, label):
@@ -260,13 +341,16 @@ def main():
     ap.add_argument('--out', required=True)
     a = ap.parse_args()
     w = Writer(a.out)
-    taken = add_off(w, a.off)
-    print('Open Food Facts US', w.counts.get('off', 0), 'skipped', w.counts.get('off_skipped', 0), flush=True)
-    add_usda_branded(w, a.branded, taken)
-    print('USDA branded not in Open Food Facts', w.counts.get('usda', 0), flush=True)
+    usda, usda_skipped = load_usda_branded(a.branded)
+    kept = add_off(w, a.off, usda)
+    print('Open Food Facts US', w.counts.get('off', 0), 'skipped', w.counts.get('off_skipped', 0), 'replaced by USDA', w.counts.get('off_replaced_by_usda', 0), flush=True)
+    add_usda_branded(w, usda, usda_skipped, kept)
+    print('USDA branded', w.counts.get('usda', 0), flush=True)
     add_usda_generic(w, a.sr, 'sr')
     add_usda_generic(w, a.fndds, 'fndds')
     print('USDA generic', w.counts.get('usda-generic', 0), flush=True)
+    w.counts['flagged_outlier'] = flag_outliers(w.db)
+    print('flagged: numbers don\'t add up', w.counts.get('flagged_mismatch', 0), '; far from other records of the product', w.counts['flagged_outlier'], flush=True)
     meta = {
         'schema': SCHEMA,
         'built': datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%d'),
