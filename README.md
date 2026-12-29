@@ -12,7 +12,7 @@ About 900,000 foods, rebuilt on the 3rd of each month:
 2. Open Food Facts products sold in the United States with calories, protein, carbs and fat per 100 g. Where
    both sources have a barcode, USDA's record is kept, unless its calories don't match its protein, carbs and
    fat and Open Food Facts' do.
-3. USDA generic foods (SR Legacy and FNDDS) with their household portions.
+3. USDA generic foods with their household portions: Foundation Foods first (lab-analyzed), then SR Legacy and FNDDS.
 
 Rows with impossible values (over 900 kcal, over 100 g of a macro per 100 g, or negatives) are left out.
 
@@ -41,7 +41,7 @@ the database and only then replaces the old one.
 | Source | License |
 | --- | --- |
 | [Open Food Facts](https://world.openfoodfacts.org/data), full CSV export | [Open Database License (ODbL) v1.0](https://opendatacommons.org/licenses/odbl/1-0/); individual contents under the [Database Contents License (DbCL) v1.0](https://opendatacommons.org/licenses/dbcl/1-0/) |
-| [USDA FoodData Central](https://fdc.nal.usda.gov/download-datasets): Branded Foods, SR Legacy, Survey (FNDDS) | Public domain ("in the public domain and they are not copyrighted", [FoodData Central API Guide](https://fdc.nal.usda.gov/api-guide)) |
+| [USDA FoodData Central](https://fdc.nal.usda.gov/download-datasets): Branded Foods, Foundation Foods, SR Legacy, Survey (FNDDS) | Public domain ("in the public domain and they are not copyrighted", [FoodData Central API Guide](https://fdc.nal.usda.gov/api-guide)) |
 
 Contains data from Open Food Facts, available under the Open Database License. Because the database here is
 built from Open Food Facts data, the database in each release is offered under the ODbL v1.0: see
@@ -64,13 +64,13 @@ Actions tab:
 If a month's build fails, nothing is published and the app keeps using the last release.
 
 USDA posts new FoodData Central files about every six months under new names. When it does, update the
-`branded` or `fndds` address in `sources.json`.
+`branded`, `fndds` or `foundation` address in `sources.json`.
 
 To build by hand (Python 3.10 or later, about 3 GB of free disk):
 
 ```sh
 python3 -I tools/test_build.py
-python3 -I tools/build.py --off products.csv.gz --branded branded.zip --sr sr.zip --fndds fndds.zip --out foods.db
+python3 -I tools/build.py --off products.csv.gz --branded branded.zip --sr sr.zip --fndds fndds.zip --foundation foundation.zip --out foods.db
 python3 -I tools/publish.py foods.db --url https://github.com/sbarrow60/round-zero-food-data/releases/download/<tag>/foods.db.gz --out dist/
 ```
 

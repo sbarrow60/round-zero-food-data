@@ -20,7 +20,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 FIXTURE = os.path.join(HERE, '..', '..', 'test', 'fixtures', 'foods-mini.db')
 
 OFF_COLS = ['code', 'product_name', 'abbreviated_product_name', 'generic_name', 'brands', 'countries_tags', 'serving_size', 'serving_quantity', 'unique_scans_n',
-            'energy-kcal_100g', 'energy_100g', 'proteins_100g', 'carbohydrates_100g', 'fat_100g', 'fiber_100g']
+            'energy-kcal_100g', 'energy_100g', 'proteins_100g', 'carbohydrates_100g', 'fat_100g', 'fiber_100g', 'polyols_100g', 'erythritol_100g', 'alcohol_100g']
 OFF_ROWS = [
     # code, name, abbr, generic, brands, countries, serving, qty, scans, kcal, kJ, protein, carbs, fat, fiber
     ['0096619290038', 'Boneless Skinless Chicken Breasts', '', '', 'Kirkland Signature,Costco', 'en:united-states', '4 oz (112 g)', '112', '40', '110', '', '23', '0', '1.5', ''],
@@ -39,6 +39,10 @@ OFF_ROWS = [
     ['0040000008881', 'Peanut Bar', '', '', 'Acme', 'en:united-states', '', '', '', '400', '', '20', '40', '18', ''],
     ['0040000008882', 'Peanut Bar', '', '', 'Acme', 'en:united-states', '', '', '', '410', '', '20', '42', '18', ''],
     ['0040000008883', 'Peanut Bar', '', '', 'Acme', 'en:united-states', '', '', '', '200', '', '10', '20', '9', ''],
+    # Add up only once fiber, sugar alcohols or alcohol count (Dec 29): no longer flagged.
+    ['0040000006661', 'Carb Balance Tortilla', '', '', 'Test', 'en:united-states', '1 tortilla (45 g)', '45', '', '190', '', '10', '50', '7', '30'],
+    ['0040000006662', 'Birthday Cake Protein Bar', '', '', 'Test', 'en:united-states', '1 bar (60 g)', '60', '', '330', '', '33', '45', '15', '', '', '30', ''],
+    ['0040000006663', 'Hazy IPA', '', '', 'Test', 'en:united-states', '1 can (355 ml)', '355', '', '60', '', '0.5', '5', '0', '', '', '', '6.5'],
 ]
 
 
@@ -46,7 +50,7 @@ def write_off(path):
     with gzip.open(path, 'wt', encoding='utf-8', newline='') as fh:
         fh.write('\t'.join(OFF_COLS) + '\n')
         for r in OFF_ROWS:
-            fh.write('\t'.join(r) + '\n')
+            fh.write('\t'.join(r + [''] * (len(OFF_COLS) - len(r))) + '\n')
 
 
 def csv_text(header, rows):
@@ -101,14 +105,31 @@ def write_sources(d):
     fndds = os.path.join(d, 'fndds.zip')
     write_zip(fndds, 'FoodData_Central_survey_food_csv_test', {
         'food.csv': (['fdc_id', 'description'], [['20', 'Milk, whole']]),
-        'food_nutrient.csv': (['id', 'fdc_id', 'nutrient_id', 'amount'], nutrients([('20', 61, 3.2, 4.8, 3.3)])),
+        # As in the Oct 2024 file: nutrients by number (208 energy, 203 protein, 205 carbohydrate, 204 fat).
+        'nutrient.csv': (['id', 'name', 'unit_name', 'nutrient_nbr', 'rank'], [['1008', 'Energy', 'KCAL', '208', '300'], ['1003', 'Protein', 'G', '203', '600'], ['1005', 'Carbohydrate, by difference', 'G', '205', '1110'], ['1004', 'Total lipid (fat)', 'G', '204', '800']]),
+        'food_nutrient.csv': (['id', 'fdc_id', 'nutrient_id', 'amount'], [['1', '20', '208', '61'], ['2', '20', '203', '3.2'], ['3', '20', '205', '4.8'], ['4', '20', '204', '3.3']]),
         'measure_unit.csv': (['id', 'name'], [['9999', 'undetermined']]),
         'food_portion.csv': (['id', 'fdc_id', 'seq_num', 'amount', 'measure_unit_id', 'portion_description', 'modifier', 'gram_weight'], [
             ['1', '20', '1', '', '9999', '1 cup', '10205', '244'],
             ['2', '20', '2', '', '9999', 'Quantity not specified', '90000', '0'],
         ]),
     })
-    return off, branded, sr, fndds
+    foundation = os.path.join(d, 'foundation.zip')
+    write_zip(foundation, 'FoodData_Central_foundation_food_csv_test', {
+        # 30 is a Foundation Food; 31 is one of its samples and must stay out.
+        'foundation_food.csv': (['fdc_id', 'NDB_number', 'footnote'], [['30', '5062', '']]),
+        'food.csv': (['fdc_id', 'description'], [['30', 'Chicken, breast, boneless, skinless, raw'], ['31', 'Chicken, breast, sample 7']]),
+        # Energy only by specific Atwater factors (2048) and fat as NLEA total fat (1085), as many Foundation Foods have.
+        'food_nutrient.csv': (['id', 'fdc_id', 'nutrient_id', 'amount'], [
+            ['1', '30', '2048', '106'], ['2', '30', '1003', '22.5'], ['3', '30', '1085', '1.9'], ['4', '30', '1005', '0'],
+            ['5', '31', '1008', '110'], ['6', '31', '1003', '23'], ['7', '31', '1004', '2'], ['8', '31', '1005', '0'],
+        ]),
+        'measure_unit.csv': (['id', 'name'], [['9999', 'undetermined']]),
+        'food_portion.csv': (['id', 'fdc_id', 'seq_num', 'amount', 'measure_unit_id', 'portion_description', 'modifier', 'gram_weight'], [
+            ['1', '30', '1', '1', '9999', '1 breast', '', '174'],
+        ]),
+    })
+    return off, branded, sr, fndds, foundation
 
 
 # The same columns the app selects (src/data/foodDb.ts).
@@ -119,9 +140,9 @@ COLS = ("""CASE f.src WHEN 0 THEN 'off' WHEN 1 THEN 'usda' ELSE 'usda-generic' E
 
 
 def build(d):
-    off, branded, sr, fndds = write_sources(d)
+    off, branded, sr, fndds, foundation = write_sources(d)
     out = os.path.join(d, 'foods.db')
-    subprocess.run([sys.executable, '-I', os.path.join(HERE, 'build.py'), '--off', off, '--branded', branded, '--sr', sr, '--fndds', fndds, '--out', out], check=True, capture_output=True)
+    subprocess.run([sys.executable, '-I', os.path.join(HERE, 'build.py'), '--off', off, '--branded', branded, '--sr', sr, '--fndds', fndds, '--foundation', foundation, '--out', out], check=True, capture_output=True)
     return out
 
 
@@ -149,7 +170,8 @@ class BuildTest(unittest.TestCase):
 
     def test_open_food_facts_us_only_with_plausible_values(self):
         keys = {r['key'] for r in self.db.execute(f'SELECT {COLS} FROM food f WHERE f.src = 0')}
-        self.assertEqual(keys, {'off:96619290038', 'off:850006801013', 'off:40000001234', 'off:12345678905', 'off:128501447328300349', 'off:40000007777', 'off:40000008881', 'off:40000008882', 'off:40000008883'})
+        self.assertEqual(keys, {'off:96619290038', 'off:850006801013', 'off:40000001234', 'off:12345678905', 'off:128501447328300349', 'off:40000007777', 'off:40000008881', 'off:40000008882', 'off:40000008883',
+                                'off:40000006661', 'off:40000006662', 'off:40000006663'})
         # Bound as text, an 18-digit ref matches exactly.
         self.assertEqual(self.db.execute('SELECT name FROM food f WHERE f.src = 0 AND f.ref = ?', ('128501447328300349',)).fetchone()[0], 'Thick Apricot Spread')
         kj = self.food('off:40000001234')
@@ -164,10 +186,10 @@ class BuildTest(unittest.TestCase):
         # Fage is in both: the USDA label record is kept, the volunteer one left out.
         self.assertIsNone(self.food('off:70000000017'))
         yogurt = self.food('usda:70000000017')
-        self.assertEqual((yogurt['name'], yogurt['kcal'], yogurt['flags']), ('TOTAL 0% PLAIN GREEK YOGURT', 54, 0))
+        self.assertEqual((yogurt['name'], yogurt['kcal'], yogurt['flags']), ('TOTAL 0% PLAIN GREEK YOGURT', 54, 4))
         # Kirkland's USDA record says 110 kcal from 2.3 g protein: Open Food Facts' consistent record is kept instead.
         self.assertIsNone(self.food('usda:96619290038'))
-        self.assertEqual(self.food('off:96619290038')['flags'], 0)
+        self.assertEqual(self.food('off:96619290038')['flags'], 4)
         meta = json.loads(dict(self.db.execute('SELECT key, value FROM meta').fetchall())['counts'])
         self.assertEqual(meta['off_replaced_by_usda'], 1)
 
@@ -177,11 +199,29 @@ class BuildTest(unittest.TestCase):
         self.assertLess(mismatch['boost'], 0)
         self.assertEqual(self.food('off:40000001234')['flags'], 1)  # 239 kcal from kJ against 165 from its macros
         bars = {k: self.food(k) for k in ('off:40000008881', 'off:40000008882', 'off:40000008883')}
-        self.assertEqual([b['flags'] for b in bars.values()], [0, 0, 2])
+        self.assertEqual([b['flags'] for b in bars.values()], [4, 4, 6])
         self.assertLess(bars['off:40000008883']['boost'], bars['off:40000008881']['boost'])
         found = [r['key'] for r in self.db.execute(f'SELECT {COLS} FROM fts JOIN food f ON f.id = fts.rowid WHERE fts MATCH ? ORDER BY bm25(fts, 4.0, 1.0) - f.boost / 10.0', ('"peanut" "bar"*',))]
         self.assertEqual(found[-1], 'off:40000008883')
-        self.assertEqual(self.food('usda-generic:10')['flags'], 0)
+        self.assertEqual(self.food('usda-generic:10')['flags'], 4)
+
+    def test_fiber_sugar_alcohols_and_alcohol_count_in_the_check(self):
+        # Each failed the plain 4, 4 and 9 check (Dec 22 build) and adds up once these count.
+        for key in ('off:40000006661', 'off:40000006662', 'off:40000006663'):
+            food = self.food(key)
+            self.assertEqual(food['flags'], 4, key)
+            self.assertGreater(food['boost'], -1, key)
+        # Fiber lowers what the macros can give, it doesn't excuse calories far below that.
+        self.assertEqual(self.food('off:40000007777')['flags'], 1)
+
+    def test_foundation_foods_only_the_foods_and_ranked_first(self):
+        chicken = self.food('usda-generic:30')
+        self.assertEqual((chicken['name'], chicken['kcal'], chicken['protein'], chicken['fat'], chicken['flags']), ('Chicken, breast, boneless, skinless, raw', 106, 22.5, 1.9, 4))
+        self.assertEqual(json.loads(chicken['servings']), [{'label': '1 breast', 'grams': 174.0}])
+        self.assertIsNone(self.food('usda-generic:31'))
+        self.assertGreater(chicken['boost'], self.food('usda-generic:10')['boost'])
+        meta = json.loads(dict(self.db.execute('SELECT key, value FROM meta').fetchall())['counts'])
+        self.assertEqual(meta['foundation'], 1)
 
     def test_usda_branded_fills_gaps_with_latest_record(self):
         bar = self.food('usda:5060000000001')
@@ -199,7 +239,7 @@ class BuildTest(unittest.TestCase):
     def test_search_stems_words_and_ignores_accents(self):
         def search(q):
             return [r['key'] for r in self.db.execute(f'SELECT {COLS} FROM fts JOIN food f ON f.id = fts.rowid WHERE fts MATCH ? ORDER BY bm25(fts, 4.0, 1.0) - f.boost / 10.0', (q,))]
-        self.assertEqual(search('"chicken" "breast"*'), ['off:96619290038'])
+        self.assertEqual(search('"chicken" "breast"*'), ['usda-generic:30', 'off:96619290038'])  # lab-analyzed first
         self.assertEqual(search('"banana"'), ['usda-generic:10'])
         self.assertEqual(search('"creme" "brulee"*'), ['off:12345678905'])
         self.assertEqual(search('"kirkland"*'), ['off:96619290038'])
