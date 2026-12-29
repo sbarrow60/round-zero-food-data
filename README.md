@@ -8,11 +8,19 @@ personal: food logs, weights and health data stay on the phone.
 
 About 900,000 foods, rebuilt on the 3rd of each month:
 
-1. Open Food Facts products sold in the United States with calories, protein, carbs and fat per 100 g.
-2. USDA branded foods whose barcode Open Food Facts doesn't have.
+1. USDA branded foods: the manufacturer's label data, latest record per barcode.
+2. Open Food Facts products sold in the United States with calories, protein, carbs and fat per 100 g. Where
+   both sources have a barcode, USDA's record is kept, unless its calories don't match its protein, carbs and
+   fat and Open Food Facts' do.
 3. USDA generic foods (SR Legacy and FNDDS) with their household portions.
 
 Rows with impossible values (over 900 kcal, over 100 g of a macro per 100 g, or negatives) are left out.
+
+Doubtful rows stay in, so a scan still finds the product, but carry a `flags` value and rank lower in search:
+1 when the calories don't match the protein, carbs and fat (more than 25 kcal and 25% apart, at 4, 4 and 9 kcal
+per gram), 2 when three or more records of the same product exist and this one's calories are more than 15% from
+their median. In the Dec 22, 2026 release that check would have marked about 30,400 rows for calories and
+29,400 as far from other records of the same product.
 The table layout is described at the top of `tools/build.py`.
 
 ## Download
