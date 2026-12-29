@@ -1,9 +1,9 @@
 {
   "schema": "1",
   "built": "2026-12-29",
-  "url": "https://github.com/sbarrow60/round-zero-food-data/releases/download/db-2026-12-29-0423/foods.db.gz",
-  "gzBytes": 59662821,
-  "gzSha256": "faa2289149c0275f85e656bccac5128e08b4c8348742b90aebd6bd1be451ec08",
-  "bytes": 142409728,
-  "rows": 901244
+  "url": "https://github.com/sbarrow60/round-zero-food-data/releases/download/db-2026-12-29-1216/foods.db.gz",
+  "gzBytes": 59966505,
+  "gzSha256": "b4154d9c465bad4704d34a4cab679abfc99a818a47546fc5d455a09ca02830e3",
+  "bytes": 144523264,
+  "rows": 907038
 }
