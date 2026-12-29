@@ -5,6 +5,7 @@ Sources (see README.md for where to download each):
   --branded USDA FoodData Central, Branded Foods CSV zip (public domain)
   --sr      USDA FoodData Central, SR Legacy CSV zip (public domain)
   --fndds   USDA FoodData Central, Survey (FNDDS) CSV zip (public domain)
+  --foundation USDA FoodData Central, Foundation Foods CSV zip (public domain)
 
 What goes in:
   1. USDA branded foods (latest record per barcode): the manufacturer's label data.
@@ -13,7 +14,8 @@ What goes in:
      do. Open Food Facts is added by volunteers and isn't formally verified; USDA's branded records come
      from the label (Dec 2026: the build used to keep Open Food Facts first, and Stephen saw too many bad
      entries).
-  3. USDA generic foods (SR Legacy and FNDDS) with their household portions.
+  3. USDA generic foods with their household portions: Foundation Foods first (USDA: "based on analytically
+     derived values"), then SR Legacy (final release April 2018) and FNDDS.
 Rows with impossible values (over 900 kcal or over 100 g of a macro per 100 g, or negatives) are left out,
 and so are products whose code is longer than 18 digits (GS1 DataBar strings and similar, about 3% of US
 products in the Dec 2026 export; they aren't scannable UPC or EAN codes and many have no name).
@@ -21,10 +23,14 @@ Duplicates by name are collapsed on the phone, not here, so every barcode stays 
 
 Rows that are kept but doubtful carry flags and rank lower (boost minus 3), so a scan still finds the product
 and you can fix it on the phone:
-  1  its calories and its protein, carbs and fat don't agree (the app's check: more than 25 kcal and 25% apart,
-     at 4, 4 and 9 kcal per gram)
+  1  its calories and its protein, carbs and fat don't agree: more than 25 kcal and 25% from what they give at
+     4, 4 and 9 kcal per gram, where fiber and sugar alcohols may count as little as 0 and alcohol up to 7 kcal
+     per gram (21 CFR 101.9(c)(1)(i) lets a US label count soluble fiber at 2 kcal per gram and subtract other
+     non-digestible carbohydrate and sugar alcohols, erythritol at 0; FAO gives alcohol 7 kcal per gram)
   2  three or more records of the same product (brand and name), and this one's calories are more than 15%
      from their median
+  4  passed check 1 (databases from Dec 29, 2026): the app trusts this instead of its own 4, 4 and 9 check,
+     which can't see sugar alcohols or alcohol
 
 Output schema (schema 1), stored compactly to keep the phone's copy small:
   meta(key, value)             build date, source files, row counts, attribution
@@ -41,7 +47,7 @@ Output schema (schema 1), stored compactly to keep the phone's copy small:
       flags     see above (added Dec 2026 within schema 1: apps that don't read it are unaffected)
   fts                          FTS5 index on name and brand (Porter stemming, accents ignored)
 
-usage: python3 -I build.py --off products.csv.gz --branded branded.zip --sr sr.zip --fndds fndds.zip --out foods.db
+usage: python3 -I build.py --off products.csv.gz --branded branded.zip --sr sr.zip --fndds fndds.zip --foundation foundation.zip --out foods.db
 """
 import argparse
 import csv
@@ -59,8 +65,12 @@ import zipfile
 SCHEMA = '1'
 csv.field_size_limit(10**9)
 
-# USDA nutrient ids: energy (kcal), protein, carbohydrate (by difference), total fat, fiber.
-NID = {'1008': 'kcal', '1003': 'protein', '1005': 'carbs', '1004': 'fat', '1079': 'fiber'}
+# USDA nutrient ids: energy (kcal), protein, carbohydrate (by difference), total fat, fiber, sugar alcohols,
+# alcohol (ethyl). Foundation Foods often report energy only by Atwater factors (2048 specific, 2047 general),
+# fat as NLEA total fat (1085) and carbohydrate by summation (1050): used when the usual id is missing.
+NID = {'1008': 'kcal', '1003': 'protein', '1005': 'carbs', '1004': 'fat', '1079': 'fiber', '1086': 'polyols', '1018': 'alcohol',
+       '2048': 'kcal_specific', '2047': 'kcal_general', '1085': 'fat_nlea', '1050': 'carbs_sum'}
+FALLBACK = {'kcal': ('kcal_specific', 'kcal_general'), 'fat': ('fat_nlea',), 'carbs': ('carbs_sum',)}
 SERVING_RE = re.compile(r'(\d+(?:[.,]\d+)?)\s*(g|gr|grams?|ml)\b', re.I)
 
 
@@ -86,15 +96,33 @@ def plausible(kcal, p, c, f):
 
 FLAG_MISMATCH = 1
 FLAG_OUTLIER = 2
+FLAG_CHECKED = 4
 FLAG_PENALTY = 3.0
 
 
+def resolve(n):
+    """Fills kcal, fat and carbs from the Foundation Foods ids when the usual ones are missing."""
+    for key, alts in FALLBACK.items():
+        if n.get(key) is None:
+            n[key] = next((n[a] for a in alts if n.get(a) is not None), None)
+    return n
+
+
+def macro_range(n):
+    """The calories protein, carbs and fat can give, low to high: 4, 4 and 9 kcal per gram, with fiber and sugar
+    alcohols (part of a US label's total carbohydrate) counted anywhere from 0 to 4, and alcohol up to 7."""
+    base = 4 * n['protein'] + 4 * n['carbs'] + 9 * n['fat']
+    nondigestible = min(n['carbs'], (n.get('fiber') or 0) + (n.get('polyols') or 0))
+    return base - 4 * nondigestible, base + 7 * (n.get('alcohol') or 0)
+
+
 def consistent(n):
-    """The app's calorie check (checkCalories in src/engine/foods.ts): calories within 25 kcal or 25% of what
-    protein, carbs and fat give at 4, 4 and 9 kcal per gram."""
-    from_macros = round(4 * n['protein'] + 4 * n['carbs'] + 9 * n['fat'])
-    gap = abs(n['kcal'] - from_macros)
-    return not (gap > 25 and gap > 0.25 * max(n['kcal'], from_macros))
+    """Do the calories add up? Within 25 kcal or 25% of the range above (labels round, and use other factors).
+    The app's checkCalories (src/engine/foods.ts) does the same with fiber; it trusts this build's flags."""
+    lo, hi = macro_range(n)
+    near = min(max(lo, n['kcal']), hi)
+    gap = abs(n['kcal'] - near)
+    return not (gap > 25 and gap > 0.25 * max(n['kcal'], near))
 
 
 def norm_key(brand, name):
@@ -166,8 +194,8 @@ class Writer:
     SRC = {'off': 0, 'usda': 1, 'usda-generic': 2}
 
     def add(self, src, ref, name, brand, n, servings, boost):
-        flags = 0 if consistent(n) else FLAG_MISMATCH
-        if flags:
+        flags = FLAG_CHECKED if consistent(n) else FLAG_MISMATCH
+        if flags == FLAG_MISMATCH:
             boost -= FLAG_PENALTY
             self.counts['flagged_mismatch'] = self.counts.get('flagged_mismatch', 0) + 1
         self.batch.append((self.SRC[src], int(ref), name, brand, int(round(n['kcal'])), tenths(n['protein']), tenths(n['carbs']), tenths(n['fat']), tenths(n.get('fiber')), json.dumps(servings, separators=(',', ':')), int(round(boost * 10)), flags))
@@ -199,7 +227,10 @@ def add_off(w, path, usda):
             if kcal is None:
                 kj = num(r.get('energy_100g'))
                 kcal = kj / 4.184 if kj is not None else None
-            n = {'kcal': kcal, 'protein': num(r.get('proteins_100g')), 'carbs': num(r.get('carbohydrates_100g')), 'fat': num(r.get('fat_100g')), 'fiber': num(r.get('fiber_100g'))}
+            n = {'kcal': kcal, 'protein': num(r.get('proteins_100g')), 'carbs': num(r.get('carbohydrates_100g')), 'fat': num(r.get('fat_100g')), 'fiber': num(r.get('fiber_100g')),
+                 # Erythritol is one of the sugar alcohols; some records list it alone. Alcohol is in % by volume,
+                 # which overstates grams, so it only widens the check.
+                 'polyols': max(num(r.get('polyols_100g')) or 0, num(r.get('erythritol_100g')) or 0) or None, 'alcohol': num(r.get('alcohol_100g'))}
             if not plausible(n['kcal'], n['protein'], n['carbs'], n['fat']):
                 skipped += 1
                 continue
@@ -215,6 +246,10 @@ def add_off(w, path, usda):
     w.counts['off_skipped'] = skipped
     w.counts['off_replaced_by_usda'] = replaced
     return codes
+
+
+def has_file(z, name):
+    return any(n.endswith('/' + name) for n in z.namelist())
 
 
 def zip_rows(z, name):
@@ -243,7 +278,7 @@ def load_usda_branded(path):
     skipped = 0
     out = {}
     for fid, (code, r) in keep.items():
-        n = nut.get(fid, {})
+        n = resolve(nut.get(fid, {}))
         if not plausible(n.get('kcal'), n.get('protein'), n.get('carbs'), n.get('fat')) or not names.get(fid):
             skipped += 1
             continue
@@ -287,20 +322,27 @@ def flag_outliers(db):
         chunk = ids[i:i + 500]
         marks = ','.join('?' * len(chunk))
         # Ranked lower once, even if already flagged for calories.
-        db.execute(f'UPDATE food SET boost = boost - {penalty} WHERE flags = 0 AND id IN ({marks})', chunk)
+        db.execute(f'UPDATE food SET boost = boost - {penalty} WHERE flags & {FLAG_MISMATCH} = 0 AND id IN ({marks})', chunk)
         db.execute(f'UPDATE food SET flags = flags | {FLAG_OUTLIER} WHERE id IN ({marks})', chunk)
     db.commit()
     return len(ids)
 
 
-def add_usda_generic(w, path, label):
+def add_usda_generic(w, path, label, boost=1.5, only=None):
+    """USDA foods without barcodes. only: the file listing the ids to take (the Foundation Foods zip also holds
+    the individual samples and sub-samples behind each food)."""
     z = zipfile.ZipFile(path)
-    names = {r['fdc_id']: r['description'] for r in zip_rows(z, 'food.csv')}
+    keep = {r['fdc_id'] for r in zip_rows(z, only)} if only else None
+    names = {r['fdc_id']: r['description'] for r in zip_rows(z, 'food.csv') if keep is None or r['fdc_id'] in keep}
     units = {r['id']: r['name'] for r in zip_rows(z, 'measure_unit.csv')}
+    # The Oct 2024 FNDDS file lists nutrients by their old numbers (208 for energy) where the others use ids
+    # (1008): nutrient.csv gives both. Until Dec 29, 2026 the build matched ids only and FNDDS added no foods.
+    by_number = {r['nutrient_nbr']: r['id'] for r in zip_rows(z, 'nutrient.csv') if r.get('nutrient_nbr')} if has_file(z, 'nutrient.csv') else {}
     nut = {}
     for r in zip_rows(z, 'food_nutrient.csv'):
-        if r['nutrient_id'] in NID:
-            nut.setdefault(r['fdc_id'], {})[NID[r['nutrient_id']]] = num(r['amount'])
+        nid = r['nutrient_id'] if r['nutrient_id'] in NID else by_number.get(r['nutrient_id'])
+        if nid in NID:
+            nut.setdefault(r['fdc_id'], {})[NID[nid]] = num(r['amount'])
     portions = {}
     for r in zip_rows(z, 'food_portion.csv'):
         grams = num(r['gram_weight'])
@@ -320,14 +362,15 @@ def add_usda_generic(w, path, label):
             portions.setdefault(r['fdc_id'], []).append((int(num(r.get('seq_num')) or 0), {'label': text, 'grams': round(grams, 1)}))
     skipped = 0
     for fid, name in names.items():
-        n = nut.get(fid, {})
         if fid not in nut:
             continue
+        n = resolve(nut[fid])
         if not plausible(n.get('kcal'), n.get('protein'), n.get('carbs'), n.get('fat')):
             skipped += 1
             continue
         ps = [p for _, p in sorted(portions.get(fid, []), key=lambda x: x[0])][:4]
-        w.add('usda-generic', fid, clean_text(name, 120), '', n, ps, 1.5)
+        w.add('usda-generic', fid, clean_text(name, 120), '', n, ps, boost)
+        w.counts[label] = w.counts.get(label, 0) + 1
     w.flush()
     w.counts[f'{label}_skipped'] = skipped
 
@@ -338,6 +381,7 @@ def main():
     ap.add_argument('--branded', required=True)
     ap.add_argument('--sr', required=True)
     ap.add_argument('--fndds', required=True)
+    ap.add_argument('--foundation', required=True)
     ap.add_argument('--out', required=True)
     a = ap.parse_args()
     w = Writer(a.out)
@@ -346,6 +390,8 @@ def main():
     print('Open Food Facts US', w.counts.get('off', 0), 'skipped', w.counts.get('off_skipped', 0), 'replaced by USDA', w.counts.get('off_replaced_by_usda', 0), flush=True)
     add_usda_branded(w, usda, usda_skipped, kept)
     print('USDA branded', w.counts.get('usda', 0), flush=True)
+    # Lab-analyzed Foundation Foods rank above the same food from SR Legacy or FNDDS.
+    add_usda_generic(w, a.foundation, 'foundation', boost=2.0, only='foundation_food.csv')
     add_usda_generic(w, a.sr, 'sr')
     add_usda_generic(w, a.fndds, 'fndds')
     print('USDA generic', w.counts.get('usda-generic', 0), flush=True)
@@ -354,7 +400,7 @@ def main():
     meta = {
         'schema': SCHEMA,
         'built': datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%d'),
-        'sources': json.dumps({k: os.path.basename(v) for k, v in (('off', a.off), ('branded', a.branded), ('sr', a.sr), ('fndds', a.fndds))}),
+        'sources': json.dumps({k: os.path.basename(v) for k, v in (('off', a.off), ('branded', a.branded), ('sr', a.sr), ('fndds', a.fndds), ('foundation', a.foundation))}),
         'counts': json.dumps(w.counts),
         'attribution': 'Open Food Facts (openfoodfacts.org), Open Database License; USDA FoodData Central (fdc.nal.usda.gov), public domain',
     }

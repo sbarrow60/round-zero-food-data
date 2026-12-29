@@ -32,7 +32,7 @@ jobs:
       - name: Download the sources
         run: |
           mkdir -p src
-          for key in off branded sr fndds; do
+          for key in off branded sr fndds foundation; do
             url=$(jq -r ".$key" repo/sources.json)
             case "$url" in https://*) ;; *) echo "Bad address for $key: $url"; exit 1 ;; esac
             curl --fail --location --retry 3 --retry-delay 60 --silent --show-error -o "src/$(basename "$url")" "$url"
@@ -47,6 +47,7 @@ jobs:
             --branded "src/$(basename "$(jq -r .branded repo/sources.json)")" \
             --sr "src/$(basename "$(jq -r .sr repo/sources.json)")" \
             --fndds "src/$(basename "$(jq -r .fndds repo/sources.json)")" \
+            --foundation "src/$(basename "$(jq -r .foundation repo/sources.json)")" \
             --out out/foods.db
 
       - name: Pack and check
