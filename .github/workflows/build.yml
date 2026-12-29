@@ -35,7 +35,14 @@ jobs:
           for key in off branded sr fndds foundation; do
             url=$(jq -r ".$key" repo/sources.json)
             case "$url" in https://*) ;; *) echo "Bad address for $key: $url"; exit 1 ;; esac
-            curl --fail --location --retry 3 --retry-delay 60 --silent --show-error -o "src/$(basename "$url")" "$url"
+            out="src/$(basename "$url")"
+            # USDA's server sometimes sends a smaller zip missing most of its files: check, and download again.
+            for try in 1 2 3 4 5; do
+              curl --fail --location --retry 3 --retry-delay 60 --silent --show-error -o "$out" "$url"
+              if python3 -I repo/tools/check_source.py "$key" "$out"; then break; fi
+              if [ "$try" = 5 ]; then echo "Giving up on $key after 5 downloads"; exit 1; fi
+              sleep 60
+            done
           done
           ls -l src
 
